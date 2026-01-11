@@ -1,0 +1,28 @@
+# 影视解说自动生成工具依赖包
+
+# 视频处理
+opencv-python>=4.8.0
+ffmpeg-python>=0.2.0
+moviepy>=1.0.3
+
+# GLM API
+zhipuai>=2.0.0
+
+# TTS 语音合成
+edge-tts>=6.1.9
+
+# 配置管理
+pyyaml>=6.0
+pydantic>=2.0.0
+
+# HTTP 请求
+requests>=2.31.0
+
+# 音频处理
+numpy>=1.24.0
+
+# 进度条显示
+tqdm>=4.65.0
+
+# 命令行参数解析
+argparse>=1.4.0
