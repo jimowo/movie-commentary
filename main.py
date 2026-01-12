@@ -17,6 +17,7 @@ from src.glm_client import GLMVisionClient, AnalysisResult
 from src.commentary_generator import CommentaryGenerator, FullCommentary
 from src.tts_engine import EdgeTTSEngine, AudioSegment
 from src.video_assembler import VideoAssembler, SegmentAudio
+from src.commentary_optimizer import CommentaryOptimizer
 
 
 class MovieCommentaryGenerator:
@@ -182,12 +183,28 @@ class MovieCommentaryGenerator:
         image_paths = [kf.image_path for kf in keyframes]
         timestamps = [kf.timestamp for kf in keyframes]
 
-        analysis_results = self.glm_client.analyze_frames_with_context(
-            image_paths=image_paths,
-            timestamps=timestamps,
-            style_prompt=style_prompt,
-            max_length=self.config.get("commentary", {}).get("max_length", 100)
-        )
+        # 获取视频信息
+        video_info = self.video_processor.get_video_info(video_path)
+
+        # 检查是否使用连贯分析模式
+        use_continuity_mode = self.config.get("glm", {}).get("use_story_continuity", True)
+
+        if use_continuity_mode and len(keyframes) > 1:
+            # 使用连贯分析模式（一次性分析所有帧，生成连贯解说）
+            analysis_results = self.glm_client.analyze_frames_with_story_continuity(
+                image_paths=image_paths,
+                timestamps=timestamps,
+                style_prompt=style_prompt,
+                max_length=self.config.get("commentary", {}).get("max_length", 100)
+            )
+        else:
+            # 使用逐帧分析模式（每帧独立分析）
+            analysis_results = self.glm_client.analyze_frames_with_context(
+                image_paths=image_paths,
+                timestamps=timestamps,
+                style_prompt=style_prompt,
+                max_length=self.config.get("commentary", {}).get("max_length", 100)
+            )
 
         # 转换为字典格式
         analysis_dicts = [
@@ -199,9 +216,27 @@ class MovieCommentaryGenerator:
             for r in analysis_results
         ]
 
+        # 2.5步: 优化解说内容（根据视频时长精简）
+        print("\n[2.5/5] 优化解说内容以匹配视频时长...")
+        enable_optimization = self.config.get("commentary", {}).get("enable_optimization", True)
+
+        if enable_optimization:
+            target_chars_per_second = self.config.get("commentary", {}).get("target_chars_per_second", 8.0)
+            optimizer = CommentaryOptimizer(target_chars_per_second=target_chars_per_second)
+
+            optimized_analysis = optimizer.optimize_commentary(
+                commentary_segments=analysis_dicts,
+                video_duration=video_info["duration"]
+            )
+
+            # 打印优化报告
+            optimizer.print_optimization_report(optimized_analysis)
+
+            # 使用优化后的内容
+            analysis_dicts = optimized_analysis
+
         # 第三步: 生成完整解说
         print("\n[3/5] 整合解说文案...")
-        video_info = self.video_processor.get_video_info(video_path)
         full_commentary = self.commentary_generator.generate_from_analysis_results(
             analysis_results=analysis_dicts,
             video_duration=video_info["duration"],
@@ -219,37 +254,64 @@ class MovieCommentaryGenerator:
         print(f"  [完成] 解说文案已保存: {commentary_text_path}")
         print(f"  [完成] 字幕文件已保存: {srt_path}")
 
-        # 第四步: 生成语音
-        print("\n[4/5] 生成解说语音...")
+        # 第四步: 生成语音（分段生成，可测量实际时长）
+        print("\n[4/5] 生成解说语音（分段）...")
 
         if voice:
             self.tts_engine.set_voice(voice)
 
-        # 生成完整解说音频（使用 WAV 格式，兼容性更好）
-        if output_path is None:
-            audio_path = str(Path(self.output_dir) / f"{video_name}_commentary.wav")
-        else:
-            # 将原输出路径的扩展名改为 .wav
-            audio_path = str(Path(output_path).with_suffix(".wav"))
+        # 准备分段数据
+        segments_data = []
+        for seg in full_commentary.segments:
+            segments_data.append({
+                "text": seg.text,
+                "start_time": seg.start_time
+            })
 
-        audio_duration = self.tts_engine.generate_full_commentary_audio(
-            full_text=full_commentary.raw_text,
-            output_path=audio_path
+        # 生成分段音频
+        def progress_callback(current, total, text):
+            print(f"\r  进度: {current}/{total} - {text}", end="")
+
+        audio_segments = self.tts_engine.generate_commentary_audio(
+            segments=segments_data,
+            output_prefix=f"{video_name}_commentary",
+            callback=progress_callback
         )
-        print(f"  [完成] 音频已保存: {audio_path}")
 
-        # 第五步: 视频合成
+        print()  # 换行
+
+        # 计算总音频时长
+        total_audio_duration = sum(seg.duration for seg in audio_segments)
+        print(f"  [完成] 生成了 {len(audio_segments)} 段音频")
+        print(f"  [信息] 总音频时长: {total_audio_duration:.2f} 秒")
+        print(f"  [信息] 视频时长: {video_info['duration']:.2f} 秒")
+
+        if total_audio_duration > video_info['duration']:
+            print(f"  [警告] 音频时长超出视频 {total_audio_duration - video_info['duration']:.2f} 秒")
+            print(f"  [提示] 将在合成时自动裁剪超出部分")
+
+        # 第五步: 视频合成（使用分段对齐）
         final_video_path = None
         if not skip_assembly:
-            print("\n[5/5] 合成最终视频...")
+            print("\n[5/5] 合成最终视频（分段对齐）...")
             if output_path is None:
                 video_output = str(Path(self.output_dir) / f"{video_name}_with_commentary.mp4")
             else:
                 video_output = output_path
 
-            final_video_path = self.video_assembler.assemble_with_commentary(
+            # 准备分段音频数据
+            segment_audio_list = []
+            for audio_seg in audio_segments:
+                segment_audio_list.append(SegmentAudio(
+                    audio_path=audio_seg.audio_path,
+                    start_time=audio_seg.start_time,
+                    duration=audio_seg.duration
+                ))
+
+            # 使用分段合成方法
+            final_video_path = self.video_assembler.assemble_with_segments(
                 video_path=video_path,
-                commentary_audio_path=audio_path,
+                audio_segments=segment_audio_list,
                 output_path=video_output
             )
             print(f"  [完成] 最终视频已保存: {final_video_path}")
@@ -267,10 +329,11 @@ class MovieCommentaryGenerator:
 
         return {
             "video_path": final_video_path,
-            "audio_path": audio_path,
+            "audio_path": None,  # 分段音频，无单一文件
             "commentary_text": str(commentary_text_path),
             "srt_path": str(srt_path),
-            "segments_count": len(full_commentary.segments)
+            "segments_count": len(full_commentary.segments),
+            "total_audio_duration": total_audio_duration
         }
 
 

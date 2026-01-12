@@ -75,6 +75,41 @@ class EdgeTTSEngine:
             # 假设用户直接传入完整语音ID
             self.voice = voice_name
 
+    def _measure_audio_duration(self, audio_path: str) -> float:
+        """
+        实际测量音频文件时长
+
+        Args:
+            audio_path: 音频文件路径
+
+        Returns:
+            音频时长（秒），测量失败返回 0
+        """
+        try:
+            # 尝试使用 MoviePy 测量
+            try:
+                from moviepy.editor import AudioFileClip
+                audio_clip = AudioFileClip(audio_path)
+                duration = audio_clip.duration
+                audio_clip.close()
+                return duration
+            except Exception:
+                pass
+
+            # 回退方案：使用 librosa（如果已安装）
+            try:
+                import librosa
+                y, sr = librosa.load(audio_path, sr=None)
+                duration = len(y) / sr
+                return duration
+            except Exception:
+                pass
+
+            # 如果都失败，返回 0 表示需要回退到估算
+            return 0.0
+        except Exception:
+            return 0.0
+
     async def _text_to_speech_async(self, text: str, output_path: str) -> float:
         """
         异步将文本转换为语音
@@ -97,11 +132,20 @@ class EdgeTTSEngine:
         # 使用 save 方法，Edge-TTS 会自动处理格式
         await communicate.save(output_path)
 
-        # 获取音频时长（简化处理，实际可能需要用 librosa 或其他库）
-        # Edge-TTS 不直接返回时长，这里返回估算值
-        estimated_duration = len(text) * 0.15  # 粗略估算：每个字约 0.15 秒
+        # 实际测量音频时长
+        actual_duration = self._measure_audio_duration(output_path)
 
-        return estimated_duration
+        if actual_duration > 0:
+            return actual_duration
+        else:
+            # 回退到估算（根据语速调整）
+            # rate="+50%" 时约 0.12s/字，rate="+0%" 时约 0.18s/字
+            base_rate = 0.18  # 基础语速
+            if "+50%" in self.rate or "+100%" in self.rate:
+                base_rate = 0.12
+            elif "+20%" in self.rate or "+30%" in self.rate:
+                base_rate = 0.15
+            return len(text) * base_rate
 
     def text_to_speech(self, text: str, output_path: str) -> float:
         """

@@ -7,24 +7,32 @@ glm:
   model: "glm-4.6v"  # GLM-4.6V 模型名称
   temperature: 0.7
   max_tokens: 500
+  use_story_continuity: true  # 是否使用连贯分析模式（一次性分析所有帧，生成连贯解说）
 
 # 视频处理配置
 video:
-  frame_interval: 20  # 关键帧提取间隔（秒）
+  frame_interval: 1  # 关键帧提取间隔（秒）
   output_fps: 30      # 输出视频帧率
-  max_frames: 9999      # 最大分析帧数（避免API限制）
+  max_frames: 50      # 最大分析帧数（避免API限制）
 
 # TTS 语音合成配置
 tts:
   voice: "zh-CN-XiaoxiaoNeural"  # Edge-TTS 语音角色
-  rate: "+0%"       # 语速调整
+  rate: "+50%"       # 语速调整
   volume: "+0%"     # 音量调整
   pitch: "+0Hz"     # 音调调整
 
 # 解说风格配置
 commentary:
-  style: "humorous"  # 默认风格: humorous(搞笑吐槽), narrative(剧情解说), analytical(深度分析)
+  style: "narrative"  # 默认风格: humorous(搞笑吐槽), narrative(剧情解说), analytical(深度分析)
   max_length: 100    # 每段解说最大字数
+
+  # 内容优化配置（确保音频时长匹配视频时长）
+  enable_optimization: true  # 是否启用内容精简优化
+  target_chars_per_second: 6.0  # 目标语速（字/秒）
+    # - rate="+0%": 建议设置 4.0-5.0 字/秒
+    # - rate="+50%": 建议设置 6.0-7.0 字/秒（实际测试约 6.5 字/秒）
+    # - rate="+100%": 建议设置 8.0-10.0 字/秒
 
   # 风格提示词模板
   style_prompts:

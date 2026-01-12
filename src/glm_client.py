@@ -241,6 +241,199 @@ class GLMVisionClient:
         print()  # 换行
         return results
 
+    def analyze_frames_with_story_continuity(
+        self,
+        image_paths: List[str],
+        timestamps: List[float],
+        style_prompt: str,
+        max_length: int = 100
+    ) -> List[AnalysisResult]:
+        """
+        一次性分析所有帧，生成具有故事连贯性的解说
+
+        这种方式会：
+        1. 将所有关键帧一次性发送给 GLM-4V
+        2. 让模型整体理解剧情发展
+        3. 为每帧生成连贯的解说文案
+
+        Args:
+            image_paths: 图片路径列表
+            timestamps: 时间戳列表
+            style_prompt: 风格提示词
+            max_length: 每段最大字数
+
+        Returns:
+            分析结果列表
+        """
+        if len(image_paths) != len(timestamps):
+            raise ValueError("图片路径列表和时间戳列表长度必须一致")
+
+        print(f"\r正在分析 {len(image_paths)} 个关键帧（连贯模式）...", end="")
+
+        # 构建包含所有图片的提示词
+        image_info_list = []
+        for i, (img_path, ts) in enumerate(zip(image_paths, timestamps)):
+            image_info_list.append(f"【帧{i+1}】时间 {ts:.1f}秒")
+
+        image_info_str = "\n".join(image_info_list)
+
+        full_prompt = f"""{style_prompt}
+
+你将看到一组按时间顺序排列的视频关键帧，共 {len(image_paths)} 帧。
+
+帧序列信息：
+{image_info_str}
+
+请按以下步骤分析：
+1. 先整体观察所有帧，理解故事的发展脉络
+2. 然后为每一帧生成解说文案，要求：
+   - 每段解说约 {max_length} 字
+   - 前后帧之间要有连贯性，避免重复描述相同内容
+   - 注意剧情的推进和转折
+   - 语言口语化，适合朗读
+
+输出格式：请按以下格式输出每帧的解说：
+【帧1】解说内容...
+【帧2】解说内容...
+...
+【帧{len(image_paths)}】解说内容...
+"""
+
+        # 创建包含所有图片的消息
+        content = [{"type": "text", "text": full_prompt}]
+
+        for i, img_path in enumerate(image_paths):
+            base64_image = self._encode_image_to_base64(img_path)
+            content.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/jpeg;base64,{base64_image}"
+                }
+            })
+
+        message = {
+            "role": "user",
+            "content": content
+        }
+
+        # 增加最大 token 数以支持多帧分析
+        max_tokens_for_all = self.max_tokens * len(image_paths) + 500
+
+        payload = {
+            "model": self.model,
+            "messages": [message],
+            "temperature": self.temperature,
+            "max_tokens": min(max_tokens_for_all, 8000)  # 限制在 8000 以内
+        }
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"
+        }
+
+        try:
+            response = requests.post(
+                self.api_endpoint,
+                headers=headers,
+                json=payload,
+                timeout=180  # 增加超时时间，因为要处理多张图片
+            )
+            response.raise_for_status()
+
+            result = response.json()
+            response_text = result["choices"][0]["message"]["content"]
+
+            # 解析返回的多帧解说
+            results = self._parse_multi_frame_response(
+                response_text,
+                timestamps,
+                max_length
+            )
+
+            print(f"\r分析完成: {len(results)} 个关键帧已处理    ")
+
+            return results
+
+        except requests.exceptions.RequestException as e:
+            print(f"\nAPI 请求失败，回退到逐帧分析模式: {str(e)}")
+            # 如果批量分析失败，回退到逐帧分析
+            return self.analyze_frames_with_context(
+                image_paths=image_paths,
+                timestamps=timestamps,
+                style_prompt=style_prompt,
+                max_length=max_length
+            )
+        except Exception as e:
+            print(f"\n解析失败，回退到逐帧分析模式: {str(e)}")
+            return self.analyze_frames_with_context(
+                image_paths=image_paths,
+                timestamps=timestamps,
+                style_prompt=style_prompt,
+                max_length=max_length
+            )
+
+    def _parse_multi_frame_response(
+        self,
+        response_text: str,
+        timestamps: List[float],
+        max_length: int
+    ) -> List[AnalysisResult]:
+        """
+        解析多帧分析的响应文本
+
+        Args:
+            response_text: API 返回的文本
+            timestamps: 时间戳列表
+            max_length: 每段最大字数
+
+        Returns:
+            分析结果列表
+        """
+        results = []
+
+        # 尝试按【帧X】格式解析
+        import re
+        pattern = r'【帧(\d+)】([^\【]+)(?=(?:【帧\d+】|$))'
+        matches = re.findall(pattern, response_text)
+
+        if matches and len(matches) == len(timestamps):
+            # 成功解析所有帧
+            for match in matches:
+                frame_idx = int(match[0]) - 1  # 转换为 0-based
+                commentary = match[1].strip()
+                if frame_idx < len(timestamps):
+                    results.append(AnalysisResult(
+                        timestamp=timestamps[frame_idx],
+                        frame_index=frame_idx,
+                        commentary=commentary[:max_length],  # 限制长度
+                        raw_response=None
+                    ))
+        else:
+            # 解析失败，尝试其他方式
+            # 按行分割，每行作为一帧的解说
+            lines = [line.strip() for line in response_text.split('\n') if line.strip()]
+
+            for i, line in enumerate(lines):
+                if i < len(timestamps):
+                    results.append(AnalysisResult(
+                        timestamp=timestamps[i],
+                        frame_index=i,
+                        commentary=line[:max_length],
+                        raw_response=None
+                    ))
+
+        # 如果解析结果数量不匹配，补充空结果
+        while len(results) < len(timestamps):
+            idx = len(results)
+            results.append(AnalysisResult(
+                timestamp=timestamps[idx],
+                frame_index=idx,
+                commentary="...",
+                raw_response=None
+            ))
+
+        return results
+
 
 def main():
     """测试 GLM-4V 客户端"""

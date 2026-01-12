@@ -3,6 +3,8 @@
 兼容 MoviePy 1.x 和 2.x
 """
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import List, Optional, Dict
 from dataclasses import dataclass
@@ -65,6 +67,93 @@ class VideoAssembler:
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
+        # 临时文件目录
+        self.temp_dir = Path(tempfile.gettempdir()) / "movie_commentary_temp"
+        self.temp_dir.mkdir(parents=True, exist_ok=True)
+
+    def _load_video_safely(self, video_path: str) -> VideoFileClip:
+        """
+        安全加载视频，处理 MoviePy 解析问题
+
+        某些视频文件包含会导致 MoviePy 解析失败的章节信息，
+        此方法会先用 ffmpeg 去除有问题的元数据。
+
+        Args:
+            video_path: 视频路径
+
+        Returns:
+            VideoFileClip 对象
+        """
+        try:
+            # 首先尝试直接加载
+            return VideoFileClip(video_path)
+        except (IOError, IndexError) as e:
+            print(f"  [提示] 视频元数据解析问题，使用 ffmpeg 预处理...")
+            print(f"  [详情] {e}")
+
+            # 使用 ffmpeg 去除有问题的元数据
+            video_path_obj = Path(video_path)
+            temp_video_path = self.temp_dir / f"fixed_{video_path_obj.name}"
+
+            # 使用 ffmpeg 重新编码，去除章节等有问题的元数据
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", video_path,
+                "-c", "copy",  # 复制流，不重新编码
+                "-map_metadata", "-1",  # 去除全局元数据
+                "-movflags", "faststart",
+                str(temp_video_path)
+            ]
+
+            try:
+                result = subprocess.run(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True
+                )
+
+                if result.returncode == 0 and temp_video_path.exists():
+                    print(f"  [完成] 视频预处理完成")
+                    clip = VideoFileClip(str(temp_video_path))
+                    # 标记需要清理临时文件
+                    clip._temp_file = str(temp_video_path)
+                    return clip
+                else:
+                    raise RuntimeError(f"ffmpeg 处理失败: {result.stderr}")
+            except Exception as ffmpeg_error:
+                print(f"  [警告] ffmpeg 预处理失败: {ffmpeg_error}")
+                # 尝试更简单的方式：只复制视频流
+                simpler_temp = self.temp_dir / f"simple_{video_path_obj.name}"
+                cmd_simple = [
+                    "ffmpeg", "-y",
+                    "-i", video_path,
+                    "-c", "copy",
+                    "-vn",  # 不复制数据流
+                    str(simpler_temp)
+                ]
+                subprocess.run(cmd_simple, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+                if simpler_temp.exists():
+                    print(f"  [完成] 使用简化方式处理视频")
+                    clip = VideoFileClip(str(simpler_temp))
+                    clip._temp_file = str(simpler_temp)
+                    return clip
+
+                # 如果都失败，重新抛出原始错误
+                raise e
+
+    def _cleanup_temp_video(self, video_clip):
+        """清理临时视频文件（如果存在）"""
+        if hasattr(video_clip, '_temp_file'):
+            temp_file = Path(video_clip._temp_file)
+            if temp_file.exists():
+                try:
+                    temp_file.unlink()
+                    print(f"  [清理] 删除临时视频: {temp_file.name}")
+                except Exception as e:
+                    print(f"  [警告] 清理临时文件失败: {e}")
+
     def _apply_volume(self, audio_clip, factor: float):
         """应用音量调整（兼容不同版本 MoviePy）"""
         if MOVIEPY_VERSION == 2:
@@ -108,7 +197,7 @@ class VideoAssembler:
             output_path = str(self.output_dir / f"{video_name}_with_commentary.mp4")
 
         print(f"正在加载视频: {video_path}")
-        video_clip = VideoFileClip(video_path)
+        video_clip = self._load_video_safely(video_path)
 
         print(f"正在加载解说音频: {commentary_audio_path}")
         commentary_audio = AudioFileClip(commentary_audio_path)
@@ -167,6 +256,7 @@ class VideoAssembler:
         video_clip.close()
         commentary_audio.close()
         final_video.close()
+        self._cleanup_temp_video(video_clip)
 
         print(f"视频合成完成: {output_path}")
         return output_path
@@ -197,7 +287,7 @@ class VideoAssembler:
             output_path = str(self.output_dir / f"{video_name}_with_commentary.mp4")
 
         print(f"正在加载视频: {video_path}")
-        video_clip = VideoFileClip(video_path)
+        video_clip = self._load_video_safely(video_path)
         video_duration = video_clip.duration
 
         # 创建音频时间轴
@@ -216,8 +306,12 @@ class VideoAssembler:
 
             seg_audio = AudioFileClip(seg.audio_path)
 
-            # 在指定时间位置放置音频
-            positioned_audio = seg_audio.with_start(seg.start_time)
+            # 在指定时间位置放置音频（兼容不同版本 MoviePy）
+            if MOVIEPY_VERSION == 2:
+                positioned_audio = seg_audio.with_start(seg.start_time)
+            else:
+                positioned_audio = seg_audio.set_start(seg.start_time)
+
             positioned_audio = self._adjust_volume(positioned_audio, self.commentary_volume)
             audio_clips.append(positioned_audio)
 
@@ -245,6 +339,7 @@ class VideoAssembler:
         # 释放资源
         video_clip.close()
         final_video.close()
+        self._cleanup_temp_video(video_clip)
 
         print(f"视频合成完成: {output_path}")
         return output_path
