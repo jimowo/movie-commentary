@@ -14,3 +14,5 @@ output/
 temp_audio/
 temp_frames/
 
+# claude
+.claude
