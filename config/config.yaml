@@ -11,9 +11,9 @@ glm:
 
 # 视频处理配置
 video:
-  frame_interval: 1  # 关键帧提取间隔（秒）
+  frame_interval: 10  # 关键帧提取间隔（秒）
   output_fps: 30      # 输出视频帧率
-  max_frames: 50      # 最大分析帧数（避免API限制）
+  max_frames: 3000      # 最大分析帧数（避免API限制）
 
 # TTS 语音合成配置
 tts:

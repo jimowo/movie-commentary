@@ -169,6 +169,13 @@ class VideoAssembler:
             return audio_clip
         return self._apply_volume(audio_clip, factor)
 
+    def _set_audio(self, video_clip, audio_clip):
+        """设置视频音频（兼容不同版本 MoviePy）"""
+        if MOVIEPY_VERSION == 2:
+            return video_clip.with_audio(audio_clip)
+        else:
+            return video_clip.set_audio(audio_clip)
+
     def assemble_with_commentary(
         self,
         video_path: str,
@@ -240,7 +247,7 @@ class VideoAssembler:
             final_audio = self._adjust_volume(commentary_audio, self.commentary_volume)
 
         # 设置最终音频
-        final_video = video_clip.set_audio(final_audio)
+        final_video = self._set_audio(video_clip, final_audio)
 
         # 导出视频
         print(f"正在导出视频: {output_path}")
@@ -324,7 +331,7 @@ class VideoAssembler:
             final_audio = None
 
         # 设置最终音频
-        final_video = video_clip.set_audio(final_audio)
+        final_video = self._set_audio(video_clip, final_audio)
 
         # 导出视频
         print(f"正在导出视频: {output_path}")
